@@ -3,6 +3,11 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (typeof globalThis.WebSocket !== 'function') {
+  console.error(`[context-pill] Node.js 21+ is required for built-in WebSocket (current: ${process.version}).`);
+  process.exit(1);
+}
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WIDGET_CODE = readFileSync(join(HERE, 'widget.js'), 'utf8');
 
@@ -233,28 +238,45 @@ async function collectContextMetrics() {
 
   const targetEntries = [];
   for (const entry of sorted) {
-    if (targetEntries.length < 6 || isSameLocalDay(entry[1]?.lastModifiedTime, todayKey)) {
+    if (targetEntries.length < 15 || isSameLocalDay(entry[1]?.lastModifiedTime, todayKey)) {
       if (targetEntries.length < 25) targetEntries.push(entry);
     }
+  }
+
+  const uncachedEntries = [];
+  for (const entry of targetEntries) {
+    const [id, meta] = entry;
+    const modified = String(meta?.lastModifiedTime || '');
+    const cached = trajectoryCache.get(id);
+    if (!cached || cached.modified !== modified || cached.dateKey !== todayKey) {
+      uncachedEntries.push(entry);
+    }
+  }
+
+  const CONCURRENCY = 5;
+  for (let i = 0; i < uncachedEntries.length; i += CONCURRENCY) {
+    const batch = uncachedEntries.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async ([id, meta]) => {
+        const tr = await lsPost('GetCascadeTrajectory', { cascadeId: id });
+        const computed = computeTrajectoryEntry(id, meta, tr, todayKey);
+        if (computed) trajectoryCache.set(id, computed);
+      })
+    );
+  }
+
+  const activeIds = new Set(targetEntries.map(([id]) => id));
+  for (const cachedId of trajectoryCache.keys()) {
+    if (!activeIds.has(cachedId)) trajectoryCache.delete(cachedId);
   }
 
   const byId = {};
   let latest = null;
   const daily = { totalTokens: 0, cacheRead: 0, uncached: 0, output: 0, requests: 0 };
 
-  for (const [id, meta] of targetEntries) {
-    const modified = String(meta?.lastModifiedTime || '');
-    let cached = trajectoryCache.get(id);
-    if (!cached || cached.modified !== modified || cached.dateKey !== todayKey) {
-      const tr = await lsPost('GetCascadeTrajectory', { cascadeId: id });
-      const computed = computeTrajectoryEntry(id, meta, tr, todayKey);
-      if (computed) {
-        trajectoryCache.set(id, computed);
-        cached = computed;
-      } else {
-        continue;
-      }
-    }
+  for (const [id] of targetEntries) {
+    const cached = trajectoryCache.get(id);
+    if (!cached) continue;
 
     byId[cached.item.id] = cached.item;
     if (!latest) latest = cached.item;
@@ -284,12 +306,15 @@ async function getRendererTargets(port) {
     if (!res.ok) return [];
     const targets = await res.json();
     if (!Array.isArray(targets)) return [];
-    return targets.filter(
-      (t) =>
-        t?.type === 'page' &&
-        typeof t.webSocketDebuggerUrl === 'string' &&
-        !String(t.url || '').startsWith('devtools://')
-    );
+    return targets.filter((t) => {
+      if (t?.type !== 'page' || typeof t.webSocketDebuggerUrl !== 'string') return false;
+      const url = String(t.url || '');
+      if (/^(data|devtools|about):/i.test(url)) return false;
+      if (/^https?:/i.test(url) && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url)) {
+        return false;
+      }
+      return true;
+    });
   } catch {
     return [];
   }
@@ -313,7 +338,7 @@ function syncConnections(targets) {
     if (sockets.has(url)) continue;
     try {
       const ws = new WebSocket(url);
-      const conn = { ws, ready: false, idSeq: 0 };
+      const conn = { ws, ready: false, idSeq: 0, lastJson: null };
       ws.addEventListener('open', () => {
         conn.ready = true;
         cdpEval(conn, WIDGET_CODE);
@@ -325,17 +350,28 @@ function syncConnections(targets) {
   }
 }
 
-async function tick() {
-  const port = readDebugPort();
-  if (!port) return;
-  const targets = await getRendererTargets(port);
-  syncConnections(targets);
-  if (sockets.size === 0) return;
+let ticking = false;
 
-  const payload = await collectContextMetrics();
-  const json = JSON.stringify(payload);
-  for (const conn of sockets.values()) {
-    cdpEval(conn, `if (window.__agCtxPillVersion !== 16) { ${WIDGET_CODE} } window.__agCtxPillUpdate?.(${json});`);
+async function tick() {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const port = readDebugPort();
+    if (!port) return;
+    const targets = await getRendererTargets(port);
+    syncConnections(targets);
+    if (sockets.size === 0) return;
+
+    const payload = await collectContextMetrics();
+    const json = JSON.stringify(payload);
+    for (const conn of sockets.values()) {
+      if (!conn.ready || conn.ws.readyState !== WebSocket.OPEN) continue;
+      if (conn.lastJson === json) continue;
+      conn.lastJson = json;
+      cdpEval(conn, `if (window.__agCtxPillVersion !== 20) { ${WIDGET_CODE} } window.__agCtxPillUpdate?.(${json});`);
+    }
+  } finally {
+    ticking = false;
   }
 }
 

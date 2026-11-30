@@ -5,7 +5,7 @@
 Minimalist, zero-dependency status pills right inside the **Google Antigravity** chat composer.  
 No `app.asar` patching · No sidebar clutter · No auto-kill relaunch · Native Settings integration
 
-[![Version](https://img.shields.io/badge/version-1.0.2-6366f1?style=flat-square)](plugin.json)
+[![Version](https://img.shields.io/badge/version-1.0.3-6366f1?style=flat-square)](plugin.json)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-10b981?style=flat-square)](#structure)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square)](#quick-install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-gray?style=flat-square)](LICENSE)

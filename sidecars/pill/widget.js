@@ -1,6 +1,6 @@
 (() => {
-  if (window.__agCtxPillVersion === 16) return;
-  window.__agCtxPillVersion = 16;
+  if (window.__agCtxPillVersion === 20) return;
+  window.__agCtxPillVersion = 20;
   window.__agCtxPillInstalled = true;
 
   const PILL_ID = 'ag-ctx-pill-host';
@@ -9,6 +9,7 @@
 
   document.getElementById(PILL_ID)?.remove();
   document.getElementById(SETTINGS_ID)?.remove();
+  document.getElementById('ag-ctx-theme-style')?.remove();
   document.getElementById('ag-effort-pill-host')?.remove();
 
   const STRINGS = {
@@ -243,6 +244,8 @@
     await new Promise((r) => setTimeout(r, 150));
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 140));
+    const remaining = (editor.tagName === 'TEXTAREA' ? editor.value : editor.textContent || '').trim();
+    if (!remaining) return;
     const turbo = findTurboAnchor();
     const bar = turbo?.parentElement;
     const sendBtn = bar
@@ -260,7 +263,7 @@
   };
 
   const findInterfaceLayoutAnchor = () => {
-    const headings = [...document.querySelectorAll('*')].filter((el) => {
+    const headings = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6, div, span, p, label')].filter((el) => {
       if (el.children.length > 0 || el.closest(`#${SETTINGS_ID}`)) return false;
       if ((el.textContent || '').trim() !== 'Interface Layout') return false;
       const r = el.getBoundingClientRect();
@@ -957,14 +960,13 @@
     render();
   };
 
-  let rafPending = false;
+  let throttleTimer = null;
   const scheduleRender = () => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
-      render();
-    });
+    if (throttleTimer) return;
+    throttleTimer = setTimeout(() => {
+      throttleTimer = null;
+      requestAnimationFrame(render);
+    }, 120);
   };
 
   let settingsRetryTimer = null;
